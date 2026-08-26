@@ -12,9 +12,9 @@ BOT_URL = "http://localhost:8080"
 LLM_PROVIDER = "groq"
 
 # Your API key (paste your key here carefully!)
-LLM_API_KEY = "Removed for privacy"  # <-- PUT YOUR GROQ API KEY HERE
+LLM_API_KEY = "GROQ API KEY"
 
-LLM_MODEL = "llama-3.3-70b-versatile"
+LLM_MODEL = "openai/gpt-oss-120b"
 TEST_SCENARIO = "phase2_short"
 
 # =============================================================================
@@ -112,7 +112,7 @@ class LLMProvider(ABC):
 class GroqProvider(LLMProvider):
     def __init__(self, api_key: str, model: str = ""):
         self.api_key = api_key.strip(" []\"'")
-        self.model = (model or "llama-3.3-70b-versatile").strip(" []\"'")
+        self.model = (model or "openai/gpt-oss-120b").strip(" []\"'")
 
     def name(self) -> str:
         return f"Groq ({self.model})"
@@ -251,27 +251,40 @@ Body ({len(body)} chars): "{body}"
 
 Score each dimension 0-10 with clear reasoning."""
 
-        try:
-            print_llm("Analyzing message...")
-            response = self.llm.complete(prompt, self.SYSTEM)
-            match = re.search(r'\{[\s\S]*\}', response)
-            if not match: return self._fallback_score(action)
-            data = json.loads(match.group())
-            return ScoreResult(
-                specificity=int(data.get("specificity", 5)),
-                specificity_reason=data.get("specificity_reason", ""),
-                category_fit=int(data.get("category_fit", 5)),
-                category_fit_reason=data.get("category_fit_reason", ""),
-                merchant_fit=int(data.get("merchant_fit", 5)),
-                merchant_fit_reason=data.get("merchant_fit_reason", ""),
-                decision_quality=int(data.get("decision_quality", 5)),
-                decision_quality_reason=data.get("decision_quality_reason", ""),
-                engagement_compulsion=int(data.get("engagement_compulsion", 5)),
-                engagement_reason=data.get("engagement_reason", ""),
-            )
-        except Exception as e:
-            print_warn(f"LLM error: {e}")
-            return self._fallback_score(action)
+        last_err = None
+        for attempt in range(4):
+            try:
+                print_llm("Analyzing message...")
+                response = self.llm.complete(prompt, self.SYSTEM)
+                match = re.search(r'\{[\s\S]*\}', response)
+                if not match:
+                    last_err = "no JSON object found in judge LLM response"
+                    print_warn(last_err)
+                    continue
+                data = json.loads(match.group())
+                return ScoreResult(
+                    specificity=int(data.get("specificity", 5)),
+                    specificity_reason=data.get("specificity_reason", ""),
+                    category_fit=int(data.get("category_fit", 5)),
+                    category_fit_reason=data.get("category_fit_reason", ""),
+                    merchant_fit=int(data.get("merchant_fit", 5)),
+                    merchant_fit_reason=data.get("merchant_fit_reason", ""),
+                    decision_quality=int(data.get("decision_quality", 5)),
+                    decision_quality_reason=data.get("decision_quality_reason", ""),
+                    engagement_compulsion=int(data.get("engagement_compulsion", 5)),
+                    engagement_reason=data.get("engagement_reason", ""),
+                )
+            except Exception as e:
+                last_err = e
+                if "429" in str(e):
+                    wait = 10 * (attempt + 1)
+                    print_warn(f"Judge LLM rate-limited (attempt {attempt + 1}/4) — waiting {wait}s before retry...")
+                    time.sleep(wait)
+                    continue
+                print_warn(f"LLM error: {e}")
+                break
+        print_warn(f"Giving up after retries — using fallback score. Last error: {last_err}")
+        return self._fallback_score(action)
 
     def _fallback_score(self, action: Dict) -> ScoreResult:
         return ScoreResult(5, "Fallback", 5, "Fallback", 5, "Fallback", 5, "Fallback", 5, "Fallback")
@@ -327,8 +340,8 @@ class JudgeSimulator:
             for action in actions:
                 self._score_and_display(action, verbose=True)
                 # STRICT 15 SECOND COOLDOWN to protect Groq's token bucket!
-                print_info("Breathing for 15 seconds to clear Groq rate limits...")
-                time.sleep(15) 
+                print_info("Breathing for 25 seconds to clear Groq rate limits...")
+                time.sleep(25) 
 
         self._final_summary()
         return True
